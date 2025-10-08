@@ -1,17 +1,16 @@
 package org.example
 
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.jsonObject
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.time.Clock
 import java.time.LocalDate
-import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSession
@@ -23,13 +22,13 @@ var trustAllCerts = arrayOf<TrustManager>(object : X509TrustManager {
     override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
     override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {}
     override fun getAcceptedIssuers(): Array<X509Certificate> {
-        return arrayOf() }
+        return arrayOf()
+    }
 }
 )
 
 
 fun main() {
-    val json = Json { ignoreUnknownKeys = true }
 
     val sslContext = SSLContext.getInstance("SSL")
     sslContext.init(null, trustAllCerts, SecureRandom())
@@ -40,45 +39,87 @@ fun main() {
 
     val client: OkHttpClient = newBuilder.followRedirects(false).build()
 
-    val request = Request.Builder()
-        .url("https://www.sczg.unizg.hr/prehrana")
-        .get()
-        .build()
+    val meniService = ZgMeniService(client)
 
-    val response = client.newCall(request).execute()
-    val body = response.body?.string() ?: ""
-    response.close()
+    val posts = meniService.fetchLocationData()
 
-    val doc = Jsoup.parse(body)
-    val jsonString = doc.select("script[type=application/json]").first()?.data() ?: ""
-    val root = json.decodeFromString<Root>(jsonString)
-    val posts = root.props.pageProps.posts
+    val menies = meniService.fetchMenies()
+}
 
-    val dateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
 
-    val today = LocalDate.now().format(dateTimeFormatter)
-    val currentInstant = Clock.systemUTC().instant().toEpochMilli()
+class ZgMeniService(private val client: OkHttpClient) {
 
-    print(currentInstant)
+    private val json = Json { ignoreUnknownKeys = true }
 
-    val httpUrl: HttpUrl = HttpUrl.Builder()
-        .scheme("https")
-        .host("www.sczg.unizg.hr")
-        .addPathSegment("wp-json")
-        .addPathSegment("wp")
-        .addPathSegment("v2")
-        .addPathSegment("menus")
-        .addQueryParameter("menu_date", today)
-        .addQueryParameter("timestamp", currentInstant.toString())
-        .addQueryParameter("per_page", "100")
-        .build()
+    fun fetchLocationData(): List<Post>? {
+        val url = targetUrl
+            .newBuilder()
+            .addPathSegment("prehrana")
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .get()
+            .build()
 
-    val request2 = Request.Builder()
-        .url(httpUrl)
-        .get()
-        .build()
-    val response2 = client.newCall(request2).execute()
-    val body2 = response2.body?.string() ?: ""
-    val responseSorted = json.decodeFromString<List<MenuResponse>>(body2)
+        val response = client.newCall(request).execute()
+        val body = response.body?.string() ?: ""
+        if (!response.isSuccessful) return null
+        response.close()
 
+        val doc = Jsoup.parse(body)
+        val jsonString = doc.select("script[type=application/json]").first()?.data() ?: ""
+        var posts: List<Post>? = null
+        try{
+            posts = json.decodeFromString<Root>(jsonString).props.pageProps.posts
+        } catch (e: Exception){
+
+        }
+        return posts
+    }
+
+    fun fetchMenies(): List<MenuResponse>? {
+        val dateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
+
+        val today = LocalDate.now().format(dateTimeFormatter)
+        val currentInstant = Clock.systemUTC().instant().toEpochMilli()
+
+        val httpUrl: HttpUrl = targetUrl
+            .newBuilder()
+            .addPathSegment("wp-json")
+            .addPathSegment("wp")
+            .addPathSegment("v2")
+            .addPathSegment("menus")
+            .addQueryParameter("menu_date", today)
+            .addQueryParameter("timestamp", currentInstant.toString())
+            .addQueryParameter("per_page", "100")
+            .build()
+
+        val request = Request.Builder()
+            .url(httpUrl)
+            .get()
+            .build()
+        val response = client.newCall(request).execute()
+        val body = response.body?.string() ?: ""
+        if (!response.isSuccessful) return null
+        response.close()
+        var menies: List<MenuResponse>? = null
+        try {
+            menies = json.decodeFromString<List<MenuResponse>>(body).map {
+                it.copy(id = it.meta.menuRestaurantId)
+            }
+        } catch (e: Exception){
+
+        }
+
+        return menies
+    }
+    companion object {
+        private const val SCHEME = "https"
+
+        val targetUrl = HttpUrl.Builder()
+            .scheme(SCHEME)
+            .host("www.sczg.unizg.hr")
+            .build()
+
+    }
 }
